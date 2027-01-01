@@ -1,0 +1,288 @@
+# KeCut - tes, build Linux/Windows/Android, dan rilis otomatis.
+# File ini harus berada di: .github/workflows/build.yml
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versi rilis (contoh: 0.1.0)"
+        required: true
+        default: "0.1.0"
+      publish:
+        description: "Publikasikan ke tab Releases"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FFMPEG_WIN_VERSION: "6.1.1"
+  KIVY_VERSION: "2.3.0"
+
+jobs:
+  # ================================================================ TES
+  unit:
+    name: Tes inti (Python ${{ matrix.python }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tests
+
+  debian-test:
+    name: Tes di ${{ matrix.image }} (informasi)
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:10", "debian:12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Jalankan tes di kontainer Debian
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "${{ matrix.image }}" bash -c '
+            set -e
+            if [ "$(. /etc/os-release; echo $VERSION_ID)" = "10" ]; then
+              sed -i "s|deb.debian.org|archive.debian.org|g; s|security.debian.org|archive.debian.org|g" /etc/apt/sources.list
+              sed -i "/buster-updates/d" /etc/apt/sources.list
+              echo "Acquire::Check-Valid-Until false;" > /etc/apt/apt.conf.d/99no-check
+            fi
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-pytest ffmpeg
+            python3 --version; ffmpeg -version | head -1
+            python3 -m pytest -q tests
+          '
+
+  gui-smoke:
+    name: Uji GUI + ekspor (xvfb, informasi)
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb libgl1-mesa-dri libmtdev1
+      - run: python -m pip install "kivy==${{ env.KIVY_VERSION }}"
+      - run: xvfb-run -a python main.py --selftest
+
+  version:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then V="$INPUT_VERSION"; else V="$GITHUB_REF_NAME"; fi
+          V="${V#v}"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+  # ================================================================ LINUX (.deb + portabel)
+  linux:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: [unit, version]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bangun di dalam Debian 10 (agar jalan di Debian 10/11/12 dan Ubuntu)
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          docker run --rm -v "$PWD:/src" debian:10 bash /src/packaging/linux/build_in_container.sh "$V"
+          mkdir -p dist/KeCut-Linux
+          cp "dist/kecut_${V}_amd64.deb" dist/KeCut-Linux/
+          printf '%s\n' \
+            "KeCut untuk Debian/Ubuntu 64-bit." \
+            "1. Klik dua kali file .deb." \
+            "2. Klik tombol Install di aplikasi pemasang." \
+            "3. Buka menu aplikasi > Video > KeCut." > dist/KeCut-Linux/BACA-SAYA.txt
+          (cd dist && zip -r "KeCut-$V-Linux-Debian.zip" KeCut-Linux)
+          rm -rf dist/KeCut-Linux "dist/kecut_${V}_amd64.deb"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zip-linux
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+
+  # ================================================================ WINDOWS 7+
+  windows:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: [unit, version]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"       # Python terakhir yang mendukung Windows 7
+          architecture: x64
+      - name: Pasang dependensi
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "kivy[base]==${{ env.KIVY_VERSION }}" pyinstaller==5.13.2
+      - name: Unduh FFmpeg untuk Windows
+        shell: pwsh
+        run: |
+          $u = "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_WIN_VERSION/ffmpeg-$env:FFMPEG_WIN_VERSION-essentials_build.zip"
+          Invoke-WebRequest $u -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffx
+          New-Item -ItemType Directory -Force engines | Out-Null
+          Copy-Item (Get-ChildItem ffx -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName engines\
+          Copy-Item (Get-ChildItem ffx -Recurse -Filter ffprobe.exe | Select-Object -First 1).FullName engines\
+          & engines\ffmpeg.exe -version | Select-Object -First 1
+      - name: Build dengan PyInstaller
+        run: pyinstaller packaging\windows\kecut.spec --noconfirm --distpath dist --workpath build
+      - name: Kemas ZIP Windows
+        shell: pwsh
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          Copy-Item engines dist\KeCut\engines -Recurse
+          Copy-Item LICENSE, README.md dist\KeCut\
+          "Buka KeCut.exe untuk memulai. Tidak perlu memasang apa pun." | Out-File dist\KeCut\BACA-SAYA.txt -Encoding utf8
+          $p = Start-Process dist\KeCut\KeCut.exe -ArgumentList "--version" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "KeCut.exe gagal dijalankan (kode $($p.ExitCode))" }
+          Compress-Archive -Path dist\KeCut -DestinationPath "dist\KeCut-$env:V-Windows7-x64.zip"
+      - name: Uji GUI (opsional, runner tanpa GPU)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          KIVY_GL_BACKEND: angle_sdl2
+        run: |
+          $p = Start-Process dist\KeCut\KeCut.exe -ArgumentList "--selftest" -Wait -PassThru
+          Write-Host "selftest exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "selftest gagal" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zip-windows
+          path: dist/*.zip
+
+  # ================================================================ ANDROID 7+
+  ffmpeg-android:
+    name: FFmpeg untuk Android (${{ matrix.abi }})
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: [unit]
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a]
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: engines/android/${{ matrix.abi }}
+          key: ffmpeg-android-${{ matrix.abi }}-${{ hashFiles('packaging/android/build_ffmpeg.sh') }}
+      - name: Bangun FFmpeg + x264
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y pkg-config make git nasm
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
+          ./packaging/android/build_ffmpeg.sh "${{ matrix.abi }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-android-${{ matrix.abi }}
+          path: engines/android/${{ matrix.abi }}/ffmpeg
+
+  android:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: [version, ffmpeg-android]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-android-arm64-v8a
+          path: engines/android/arm64-v8a
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-android-armeabi-v7a
+          path: engines/android/armeabi-v7a
+      - name: Siapkan
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          chmod +x engines/android/*/ffmpeg
+          ls -la engines/android/*
+          sed -i "s/^version = .*/version = $V/" buildozer.spec
+      - name: Build APK (buildozer)
+        uses: ArtemSBulgakov/buildozer-action@v1
+        id: buildozer
+        with:
+          command: buildozer android debug
+          buildozer_version: stable
+      - name: Kemas ZIP Android
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p dist/KeCut-Android
+          cp bin/*.apk "dist/KeCut-Android/KeCut-$V.apk"
+          printf '%s\n' \
+            "KeCut untuk Android 7.0+ (arm64 dan armv7)." \
+            "1. Pasang file .apk (izinkan Install dari sumber tidak dikenal)." \
+            "2. Saat pertama dibuka, beri izin penyimpanan." \
+            "3. Hasil ekspor ada di folder Movies/KeCut." > dist/KeCut-Android/BACA-SAYA.txt
+          (cd dist && zip -r "KeCut-$V-Android7.zip" KeCut-Android)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zip-android
+          path: dist/*.zip
+
+  # ================================================================ RILIS
+  # Terbit selama minimal satu platform berhasil; platform yang gagal tidak menghalangi yang lain.
+  release:
+    needs: [unit, version, linux, windows, android]
+    if: >-
+      always() && needs.unit.result == 'success' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish)) &&
+      (needs.linux.result == 'success' || needs.windows.result == 'success' || needs.android.result == 'success')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: zip-*
+          merge-multiple: true
+          path: dist
+      - name: Checksum & catatan rilis
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          ls -la dist
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          python3 packaging/make_release_notes.py "$V" "https://github.com/${{ github.repository }}" dist > notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.version.outputs.version }}
+          name: KeCut v${{ needs.version.outputs.version }}
+          body_path: notes.md
+          files: dist/*
+          fail_on_unmatched_files: true
