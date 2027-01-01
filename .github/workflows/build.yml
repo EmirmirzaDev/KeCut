@@ -233,12 +233,22 @@ jobs:
           chmod +x engines/android/*/ffmpeg
           ls -la engines/android/*
           sed -i "s/^version = .*/version = $V/" buildozer.spec
-      - name: Build APK (buildozer)
-        uses: ArtemSBulgakov/buildozer-action@v1
-        id: buildozer
+      # Buildozer dijalankan langsung di runner: image Docker buildozer-action gagal dibangun
+      - uses: actions/setup-java@v4
         with:
-          command: buildozer android debug
-          buildozer_version: stable
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Pasang Buildozer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip unzip autoconf automake libtool libtool-bin pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
+          python -m pip install buildozer==1.5.0 "cython==0.29.36" setuptools
+      - name: Build APK (buildozer)
+        run: buildozer android debug
       - name: Kemas ZIP Android
         env:
           V: ${{ needs.version.outputs.version }}
