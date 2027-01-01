@@ -11,16 +11,17 @@ if [ "$(. /etc/os-release; echo "$VERSION_ID")" = "10" ]; then
 fi
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv python3-pip \
-  binutils dpkg-dev libgl1 ffmpeg tar gzip >/dev/null
+  binutils dpkg-dev libgl1 ffmpeg tar gzip \
+  xvfb xauth libgl1-mesa-dri libmtdev1 >/dev/null
 python3 -m venv /tmp/venv
 /tmp/venv/bin/python -m pip install -q --upgrade pip
 /tmp/venv/bin/python -m pip install -q "kivy==2.3.0" pyinstaller==5.13.2
-/tmp/venv/bin/pyinstaller packaging/linux/kecut.spec --noconfirm --distpath /tmp/dist --workpath /tmp/build
+# spec memuat Kivy yang membuka jendela, jadi perlu layar virtual
+xvfb-run -a /tmp/venv/bin/pyinstaller packaging/linux/kecut.spec --noconfirm --distpath /tmp/dist --workpath /tmp/build
 mkdir -p /src/dist
 bash packaging/linux/build_deb.sh "$VER" /tmp/dist/KeCut "/src/dist/kecut_${VER}_amd64.deb"
 tar -C /tmp/dist -czf "/src/dist/KeCut-${VER}-Linux-Portable.tar.gz" KeCut
 # uji pasang + jalankan
 apt-get install -y -qq "/src/dist/kecut_${VER}_amd64.deb" >/dev/null
 kecut --version
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb libgl1-mesa-dri >/dev/null
 xvfb-run -a kecut --selftest && echo "SELFTEST GUI OK" || echo "PERINGATAN: selftest GUI gagal di kontainer (lihat log)"

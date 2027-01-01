@@ -155,6 +155,9 @@ jobs:
           Copy-Item (Get-ChildItem ffx -Recurse -Filter ffprobe.exe | Select-Object -First 1).FullName engines\
           & engines\ffmpeg.exe -version | Select-Object -First 1
       - name: Build dengan PyInstaller
+        timeout-minutes: 15
+        env:
+          KIVY_GL_BACKEND: angle_sdl2   # runner tanpa GPU hanya punya OpenGL 1.1
         run: pyinstaller packaging\windows\kecut.spec --noconfirm --distpath dist --workpath build
       - name: Kemas ZIP Windows
         shell: pwsh
@@ -203,7 +206,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y pkg-config make git nasm
           export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
-          ./packaging/android/build_ffmpeg.sh "${{ matrix.abi }}"
+          bash packaging/android/build_ffmpeg.sh "${{ matrix.abi }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-android-${{ matrix.abi }}
