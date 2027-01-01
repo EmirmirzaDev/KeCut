@@ -143,6 +143,9 @@ class KeCutApp(App):
         if IS_ANDROID:
             Window.softinput_mode = "below_target"
         Window.bind(on_keyboard=self._on_keyboard)
+        if sys.platform.startswith("linux") and not IS_ANDROID:
+            # Kivy hanya membuat folder terakhir; ~/.config bisa belum ada di akun baru
+            os.makedirs(os.path.expanduser(os.environ.get("XDG_CONFIG_HOME", "~/.config")), exist_ok=True)
         self.autosave_path = os.path.join(self.user_data_dir, "last_project.json")
         root = BoxLayout(orientation="vertical")
 
