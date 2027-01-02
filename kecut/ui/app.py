@@ -13,6 +13,7 @@ from functools import partial
 
 from kivy.app import App
 from kivy.clock import Clock
+from kivy.core.audio import SoundLoader
 from kivy.core.image import Image as CoreImage
 from kivy.core.text import Label as CoreLabel
 from kivy.core.window import Window
@@ -27,12 +28,16 @@ from kivy.uix.modalview import ModalView
 from kivy.uix.label import Label
 from kivy.uix.progressbar import ProgressBar
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.screenmanager import NoTransition, Screen, ScreenManager
 from kivy.uix.slider import Slider
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
 from .. import APP_NAME, __version__, REPO_URL
 from ..core import media as M
+from ..core.audio import AudioCache
+from ..core.history import History
+from ..core.library import Library
 from ..core.effects import EFFECTS
 from ..core.exporter import ExportError, export
 from ..core.paths import IS_ANDROID, assets_dir, find_tool, output_dir
@@ -77,7 +82,7 @@ class PreviewView(FloatLayout):
         self.bind(pos=self._sync, size=self._sync)
         self.img = Image(fit_mode="contain", pos_hint={"x": 0, "y": 0})
         self.add_widget(self.img)
-        self.hint = Label(text="Tambahkan video atau foto\nlewat tombol Tambah", color=GRAY,
+        self.hint = Label(text="Tambahkan video atau foto\nlewat tombol + Media", color=GRAY,
                           halign="center", font_size=sp(14), pos_hint={"x": 0, "y": 0})
         self.add_widget(self.hint)
         self.labels = []
@@ -135,6 +140,13 @@ class KeCutApp(App):
         self._save_ev = None
         self._frame_ev = None
         self._updating_slider = False
+        self.sound_on = True
+        self._sound = None
+        self.audio_cache = AudioCache()
+        self.history = History(self.project)
+        self.library = None
+        self.project_path = None
+        self.category = "Edit"
 
     # ---------------- bangun UI ----------------
     def build(self):
@@ -146,7 +158,8 @@ class KeCutApp(App):
         if sys.platform.startswith("linux") and not IS_ANDROID:
             # Kivy hanya membuat folder terakhir; ~/.config bisa belum ada di akun baru
             os.makedirs(os.path.expanduser(os.environ.get("XDG_CONFIG_HOME", "~/.config")), exist_ok=True)
-        self.autosave_path = os.path.join(self.user_data_dir, "last_project.json")
+        data_dir = tempfile.mkdtemp(prefix="kecut_data_") if self.selftest else self.user_data_dir
+        self.library = Library(data_dir)
         root = BoxLayout(orientation="vertical")
 
         top = BoxLayout(size_hint_y=None, height=dp(48), padding=(dp(10), dp(6)), spacing=dp(8))
@@ -155,10 +168,12 @@ class KeCutApp(App):
             self._top_bg = Rectangle(pos=top.pos, size=top.size)
         top.bind(pos=lambda w, v: setattr(self._top_bg, "pos", v),
                  size=lambda w, v: setattr(self._top_bg, "size", v))
-        logo = os.path.join(assets_dir(), "logo_white.png")
-        top.add_widget(Image(source=logo, size_hint_x=None, width=dp(34), fit_mode="contain"))
-        top.add_widget(mk_label("KeCut", bold=True, font_size=sp(17), halign="left", size_hint_x=1))
-        top.add_widget(mk_button("Baru", self.new_project, size_hint_x=None, width=dp(64)))
+        top.add_widget(mk_button("Beranda", self.go_home, size_hint_x=None, width=dp(78)))
+        top.add_widget(Label())
+        self.undo_btn = mk_button("Urung", self.undo, size_hint_x=None, width=dp(62))
+        self.redo_btn = mk_button("Ulang", self.redo, size_hint_x=None, width=dp(62))
+        top.add_widget(self.undo_btn)
+        top.add_widget(self.redo_btn)
         top.add_widget(mk_button("Ekspor", self.open_export, accent=True, size_hint_x=None, width=dp(84)))
         root.add_widget(top)
 
@@ -185,34 +200,214 @@ class KeCutApp(App):
         self.tl_scroll.bind(width=lambda *_: self.refresh_timeline())
         root.add_widget(self.tl_scroll)
 
-        tools = [("Tambah", self.tool_add), ("Split", self.tool_split), ("Hapus", self.tool_delete),
-                 ("Potong", self.tool_trim), ("Efek", self.tool_effect), ("Kecepatan", self.tool_speed),
-                 ("Volume", self.tool_volume), ("Musik", self.tool_music), ("Teks", self.tool_text),
-                 ("Geser <", lambda: self.tool_move(-1)), ("Geser >", lambda: self.tool_move(1)),
-                 ("Salin", self.tool_dup)]
-        tsv = ScrollView(size_hint_y=None, height=dp(58), do_scroll_y=False, bar_width=0)
-        row = BoxLayout(size_hint_x=None, spacing=dp(6), padding=(dp(8), dp(7)))
-        row.bind(minimum_width=row.setter("width"))
-        for name, cb in tools:
-            row.add_widget(mk_button(name, cb, size_hint_x=None, width=dp(86)))
-        tsv.add_widget(row)
-        root.add_widget(tsv)
+        zoom = BoxLayout(size_hint_y=None, height=dp(34), padding=(dp(8), dp(3)), spacing=dp(6))
+        self.sound_btn = mk_button("Suara: nyala", self.toggle_sound, size_hint_x=None, width=dp(104))
+        zoom.add_widget(self.sound_btn)
+        zoom.add_widget(Label())
+        zoom.add_widget(mk_button("Zoom -", lambda: self.zoom(0.7), size_hint_x=None, width=dp(66)))
+        zoom.add_widget(mk_button("Zoom +", lambda: self.zoom(1.4), size_hint_x=None, width=dp(66)))
+        root.add_widget(zoom)
 
-        self.status = mk_label("Siap. Pratinjau tanpa suara; musik & suara klip ikut saat ekspor.",
+        self.sub_row = self._scroll_row(root, dp(54))
+        self.cat_row = self._scroll_row(root, dp(54))
+        self.show_category(self.category)
+
+        self.status = mk_label("Siap.",
                                size_hint_y=None, height=dp(22), font_size=sp(11), color=GRAY,
                                halign="left", padding=(dp(8), 0))
         self.status.bind(size=lambda w, s: setattr(w, "text_size", s))
         root.add_widget(self.status)
 
-        self._load_last()
-        Clock.schedule_once(lambda dt: self.refresh_all(), 0.1)
+        self.manager = ScreenManager(transition=NoTransition())
+        editor = Screen(name="editor")
+        editor.add_widget(root)
+        home = Screen(name="home")
+        self.home_box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
+        home.add_widget(self.home_box)
+        self.manager.add_widget(home)
+        self.manager.add_widget(editor)
+        self.refresh_home()
         if IS_ANDROID:
             try:
                 from android.permissions import request_permissions, Permission  # type: ignore
                 request_permissions([Permission.READ_EXTERNAL_STORAGE, Permission.WRITE_EXTERNAL_STORAGE])
             except Exception:
                 pass
-        return root
+        return self.manager
+
+    # ---------------- beranda ----------------
+    def refresh_home(self):
+        box = self.home_box
+        box.clear_widgets()
+        head = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(10))
+        head.add_widget(Image(source=os.path.join(assets_dir(), "logo_white.png"), size_hint_x=None,
+                              width=dp(36), fit_mode="contain"))
+        title = mk_label("KeCut %s" % __version__, bold=True, font_size=sp(20), halign="left", valign="middle")
+        title.bind(size=lambda w, v: setattr(w, "text_size", v))
+        head.add_widget(title)
+        box.add_widget(head)
+        box.add_widget(mk_button("+  Proyek baru", self.new_project, accent=True,
+                                 size_hint_y=None, height=dp(86)))
+        box.add_widget(mk_label("Proyek saya", bold=True, size_hint_y=None, height=dp(28)))
+        grid = GridLayout(cols=1, spacing=dp(6), size_hint_y=None)
+        grid.bind(minimum_height=grid.setter("height"))
+        entries = self.library.list()
+        for path, pr, mtime in entries:
+            row = BoxLayout(size_hint_y=None, height=dp(56), spacing=dp(6))
+            name = os.path.basename(pr.clips[0].path) if pr.clips else "Proyek kosong"
+            info = "%s\n%d klip | %s | %s" % (name[:28], len(pr.clips), fmt_time(pr.total_duration()),
+                                              datetime.fromtimestamp(mtime).strftime("%d/%m/%Y %H:%M"))
+            row.add_widget(mk_button(info, partial(self.open_project, path)))
+            row.add_widget(mk_button("Hapus", partial(self.confirm_delete, path), size_hint_x=None, width=dp(72)))
+            grid.add_widget(row)
+        if not entries:
+            grid.add_widget(mk_label("Belum ada proyek. Tekan Proyek baru untuk mulai.",
+                                     color=GRAY, size_hint_y=None, height=dp(40)))
+        sv = ScrollView()
+        sv.add_widget(grid)
+        box.add_widget(sv)
+
+    def go_home(self):
+        self.pause()
+        self.save_now()
+        self.refresh_home()
+        self.manager.current = "home"
+
+    def _enter_editor(self, project, path):
+        self.pause()
+        self.project, self.project_path = project, path
+        self.selected = -1
+        self.playhead = 0.0
+        self.history.reset(project)
+        self.manager.current = "editor"
+        Clock.schedule_once(lambda dt: self.refresh_all(), 0.1)
+
+    def open_project(self, path):
+        try:
+            pr = Project.load(path)
+        except Exception as e:
+            self.alert("Proyek rusak", str(e))
+            return
+        missing = pr.missing_files()
+        if missing:
+            self.alert("File hilang", "Proyek ini memakai file yang sudah dipindah atau dihapus:\n%s"
+                       % os.path.basename(missing[0]))
+            return
+        self._enter_editor(pr, path)
+
+    def confirm_delete(self, path):
+        box = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(8))
+        box.add_widget(mk_label("Hapus proyek ini?\nFile video asli tidak ikut terhapus.", halign="center"))
+        row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
+        p = mk_popup("Hapus proyek", box, (0.86, 0.4))
+
+        def ok():
+            self.library.delete(path)
+            if path == self.project_path:
+                self.project_path = None
+            p.dismiss()
+            self.refresh_home()
+        row.add_widget(mk_button("Batal", p.dismiss))
+        row.add_widget(mk_button("Hapus", ok, accent=True))
+        box.add_widget(row)
+        p.open()
+
+    # ---------------- menu berkategori ----------------
+    def _scroll_row(self, parent, height):
+        sv = ScrollView(size_hint_y=None, height=height, do_scroll_y=False, bar_width=0)
+        row = BoxLayout(size_hint_x=None, spacing=dp(6), padding=(dp(8), dp(6)))
+        row.bind(minimum_width=row.setter("width"))
+        sv.add_widget(row)
+        parent.add_widget(sv)
+        return row
+
+    def categories(self):
+        return {
+            "Edit": [("Split", self.tool_split), ("Potong", self.tool_trim), ("Kecepatan", self.tool_speed),
+                     ("Putar 90", self.tool_rotate), ("Salin", self.tool_dup),
+                     ("Geser <", lambda: self.tool_move(-1)), ("Geser >", lambda: self.tool_move(1)),
+                     ("Hapus", self.tool_delete)],
+            "Audio": [("Musik", self.tool_music), ("Volume", self.tool_volume), ("Bisukan klip", self.tool_mute)],
+            "Teks": [("Atur teks", self.tool_text)],
+            "Efek": [("Pilih efek", self.tool_effect), ("Fade klip", self.tool_fade)],
+            "Rasio": [(r, partial(self.set_ratio, r)) for r in RATIOS] + [("Isi penuh", self.toggle_fill)],
+        }
+
+    def show_category(self, name):
+        self.category = name
+        self.cat_row.clear_widgets()
+        self.cat_row.add_widget(mk_button("+ Media", self.tool_add, accent=True, size_hint_x=None, width=dp(86)))
+        for cat in self.categories():
+            b = mk_button(cat, partial(self.show_category, cat), size_hint_x=None, width=dp(76))
+            if cat == name:
+                b.color = ACCENT
+            self.cat_row.add_widget(b)
+        self.sub_row.clear_widgets()
+        for label, cb in self.categories()[name]:
+            self.sub_row.add_widget(mk_button(label, cb, size_hint_x=None, width=dp(96)))
+
+    def tool_rotate(self):
+        i = self.need_clip()
+        if i is not None:
+            c = self.project.clips[i]
+            c.rotate = (c.rotate + 90) % 360
+            self.say("Putaran klip: %d derajat." % c.rotate)
+            self.changed()
+
+    def tool_mute(self):
+        i = self.need_clip()
+        if i is None:
+            return
+        c = self.project.clips[i]
+        if c.kind == "image" or not c.has_audio:
+            self.say("Klip ini tidak punya suara.")
+            return
+        c.volume = 0.0 if c.volume > 0 else 1.0
+        self.say("Klip dibisukan." if c.volume == 0 else "Suara klip dinyalakan.")
+        self.changed()
+
+    def tool_fade(self):
+        i = self.need_clip()
+        if i is not None:
+            c = self.project.clips[i]
+            c.fade = not c.fade
+            self.say("Fade klip %s." % ("aktif" if c.fade else "mati"))
+            self.changed()
+
+    def set_ratio(self, ratio):
+        self.project.ratio = ratio
+        self.say("Rasio %s." % ratio)
+        self.changed()
+
+    def toggle_fill(self):
+        self.project.fill = not self.project.fill
+        self.say("Isi penuh %s." % ("aktif" if self.project.fill else "mati"))
+        self.changed()
+
+    def zoom(self, factor):
+        self.timeline.pps = min(max(self.timeline.pps * factor, dp(12)), dp(180))
+        self.refresh_timeline()
+        self._follow()
+
+    def toggle_sound(self):
+        self.pause()
+        self.sound_on = not self.sound_on
+        self.sound_btn.text = "Suara: nyala" if self.sound_on else "Suara: mati"
+
+    def undo(self):
+        self._restore(self.history.undo(), "Diurungkan.")
+
+    def redo(self):
+        self._restore(self.history.redo(), "Diulangi.")
+
+    def _restore(self, project, msg):
+        if project is None:
+            return
+        self.pause()
+        self.project = project
+        self.say(msg)
+        self.save_now()
+        self.refresh_all()
 
     def _on_keyboard(self, _win, key, *_args):
         """Tombol Back/Esc: tutup dialog yang terbuka dulu, baru keluar aplikasi."""
@@ -221,6 +416,9 @@ class KeCutApp(App):
                 if isinstance(w, ModalView):
                     w.dismiss()
                     return True
+            if self.manager.current == "editor":
+                self.go_home()
+                return True
         return False
 
     def on_start(self):
@@ -232,11 +430,14 @@ class KeCutApp(App):
             Clock.schedule_once(self._selftest_step1, 1.0)
 
     def on_pause(self):
+        self.pause()
         self.save_now()
         return True
 
     def on_stop(self):
         self._play_gen += 1
+        self._stop_sound()
+        self.audio_cache.clear()
         self.save_now()
 
     # ---------------- utilitas ----------------
@@ -256,23 +457,20 @@ class KeCutApp(App):
     def ui(self, fn, *a):
         Clock.schedule_once(lambda dt: fn(*a), 0)
 
-    def _load_last(self):
-        try:
-            if os.path.isfile(self.autosave_path):
-                p = Project.load(self.autosave_path)
-                if not p.missing_files():
-                    self.project = p
-        except Exception:
-            pass
-
     def save_now(self, *_):
+        # proyek kosong yang belum pernah disimpan tidak perlu masuk daftar
+        if not self.library or (not self.project_path and not self.project.clips):
+            return
         try:
-            os.makedirs(self.user_data_dir, exist_ok=True)
-            self.project.save(self.autosave_path)
-        except Exception:
-            pass
+            self.project_path = self.project_path or self.library.new_path()
+            self.project.save(self.project_path)
+        except Exception as e:
+            self.say("Gagal menyimpan proyek: %s" % e)
 
     def changed(self):
+        if self.playing:
+            self.pause()
+        self.history.push(self.project)
         if self._save_ev:
             self._save_ev.cancel()
         self._save_ev = Clock.schedule_once(self.save_now, 1.5)
@@ -313,6 +511,8 @@ class KeCutApp(App):
         self.seek_slider.max = max(total, 0.1)
         self.seek_slider.value = self.playhead
         self._updating_slider = False
+        self.undo_btn.disabled = self.history.pos == 0
+        self.redo_btn.disabled = self.history.pos >= len(self.history.items) - 1
         self.refresh_timeline()
         self._update_time_label()
         self.request_frame()
@@ -408,38 +608,77 @@ class KeCutApp(App):
         self.playing = True
         self.play_btn.text = "Jeda"
         self._play_gen += 1
-        threading.Thread(target=self._play_loop, args=(self._play_gen, self.playhead, self.project),
+        snapshot = Project.from_dict(self.project.to_dict())
+        threading.Thread(target=self._play_loop, args=(self._play_gen, self.playhead, snapshot),
                          daemon=True).start()
 
     def pause(self):
+        if not self.playing:
+            return
         self.playing = False
         self._play_gen += 1
         self.play_btn.text = "Putar"
+        self._stop_sound()
         if self._stream:
             self._stream.close()
         self.request_frame(0.05)
 
+    def _stop_sound(self):
+        if self._sound:
+            self._sound.stop()
+            self._sound.unload()
+            self._sound = None
+
+    def _load_sound(self, path, gen, ready):
+        if gen == self._play_gen:
+            self._sound = SoundLoader.load(path)
+            if not self._sound:
+                self.say("Suara tidak bisa diputar di perangkat ini.")
+        ready.set()
+
+    def _start_sound(self, gen):
+        if gen == self._play_gen and self._sound:
+            self._sound.play()
+
     def _play_loop(self, gen, t0, proj):
-        t = t0
         total = proj.total_duration()
         try:
-            while gen == self._play_gen and t < total - 0.02:
-                i, local = proj.locate(t)
-                clip = proj.clips[i]
+            if self.sound_on:
+                try:
+                    self.ui(self.say, "Menyiapkan suara...")
+                    path = self.audio_cache.segment(proj, t0)
+                    ready = threading.Event()
+                    self.ui(self._load_sound, path, gen, ready)
+                    ready.wait(10)
+                    self.ui(self.say, "Memutar.")
+                except Exception as e:
+                    self.ui(self.say, "Suara pratinjau gagal: %s" % e)
+            wall0 = None
+            first, local = proj.locate(t0)
+            for i in range(first, len(proj.clips)):
+                if gen != self._play_gen:
+                    break
                 cstart = proj.clip_start(i)
                 stream = PreviewStream(proj, i, local)
                 self._stream = stream
-                wall0, k = time.time(), 0
-                for jpg in stream.frames():
+                for k, jpg in enumerate(stream.frames()):
                     if gen != self._play_gen:
                         break
-                    wait = wall0 + k / float(PREVIEW_FPS) - time.time()
+                    at = cstart + local + k / float(PREVIEW_FPS)
+                    if wall0 is None:
+                        wall0 = time.time()
+                        self.ui(self._start_sound, gen)
+                    # satu jam acuan untuk semua klip agar gambar tetap selaras dengan suara
+                    wait = wall0 + (at - t0) - time.time()
                     if wait > 0:
                         time.sleep(wait)
-                    self.ui(self._on_play_frame, jpg, cstart + local + k / float(PREVIEW_FPS), gen)
-                    k += 1
+                    elif wait < -0.25:
+                        continue
+                    self.ui(self._on_play_frame, jpg, at, gen)
                 stream.close()
-                t = cstart + clip.duration
+                local = 0.0
+            if wall0 is not None and gen == self._play_gen:
+                time.sleep(max(wall0 + (total - t0) - time.time(), 0))
         except Exception as e:  # noqa
             self.ui(self.say, "Pratinjau gagal: %s" % e)
         self.ui(self._on_play_done, gen)
@@ -460,11 +699,12 @@ class KeCutApp(App):
         if gen == self._play_gen:
             self.playing = False
             self.play_btn.text = "Putar"
+            self._stop_sound()
 
     # ---------------- alat ----------------
     def need_clip(self):
         if not self.project.clips:
-            self.say("Belum ada klip. Tekan Tambah dulu.")
+            self.say("Belum ada klip. Tekan + Media dulu.")
             return None
         if not (0 <= self.selected < len(self.project.clips)):
             self.selected = self.project.locate(self.playhead)[0]
@@ -742,12 +982,8 @@ class KeCutApp(App):
 
     # ---------------- proyek baru & ekspor ----------------
     def new_project(self):
-        self.pause()
-        self.project = Project()
-        self.selected = -1
-        self.playhead = 0.0
-        self.changed()
-        self.say("Proyek baru.")
+        self._enter_editor(Project(), None)
+        self.say("Proyek baru. Tekan + Media untuk menambah video atau foto.")
 
     def open_export(self):
         if not self.project.clips:
@@ -875,7 +1111,10 @@ class KeCutApp(App):
                                    "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:v", "libx264",
                                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", v])
             subprocess.check_call([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=2", mus])
-            self.project = Project(ratio="9:16", resolution=240)
+            home_shot = os.environ.get("KECUT_SELFTEST_SHOT")
+            if home_shot:
+                self.manager.export_to_png(home_shot.replace(".png", "_beranda.png"))
+            self._enter_editor(Project(ratio="9:16", resolution=240), None)
             self._add_done([M.probe(v)], [])
             self.project.clips[0].effect = "sepia"
             self.project.split_at(1.5)
@@ -894,10 +1133,40 @@ class KeCutApp(App):
             shot = os.environ.get("KECUT_SELFTEST_SHOT") or os.path.join(self._selftest_tmp, "shot.png")
             Window.screenshot(name=shot)
             print("SELFTEST screenshot:", shot)
+            sound = SoundLoader.load(self.audio_cache.segment(self.project, 0.5))
+            if not sound:
+                self._selftest_fail("pemutar suara tidak tersedia")
+                return
+            sound.play()
+            sound.stop()
+            sound.unload()
+            print("SELFTEST suara OK")
+            self.seek(0.0)
+            self.play()
+            Clock.schedule_once(self._selftest_play, 2.5)
+        except Exception as e:
+            self._selftest_fail("step2: %r" % (e,))
+
+    def _selftest_play(self, dt):
+        try:
+            moved, heard = self.playhead, self._sound is not None
+            self.pause()
+            if moved < 0.5 or not heard:
+                self._selftest_fail("putar: posisi=%.2f suara=%s" % (moved, heard))
+                return
+            print("SELFTEST putar OK posisi=%.2f" % moved)
+            self.undo()
+            self.redo()
+            self.go_home()                    # daftar proyek berisi, lalu buka lagi
+            self.open_project(self.project_path)
+            if self.manager.current != "editor" or len(self.project.clips) != 2:
+                self._selftest_fail("buka proyek")
+                return
+            print("SELFTEST proyek OK")
             out = os.path.join(self._selftest_tmp, "out.mp4")
             self.run_export(out, on_done=self._selftest_step3)
         except Exception as e:
-            self._selftest_fail("step2: %r" % (e,))
+            self._selftest_fail("putar: %r" % (e,))
 
     def _selftest_step3(self, out, err):
         if err or not os.path.isfile(out) or os.path.getsize(out) < 1000:

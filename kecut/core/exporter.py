@@ -56,8 +56,41 @@ def encoder_args(ff):
     return ["-c:v", "mpeg4", "-q:v", "4"]
 
 
-def _hex_ok(c):
-    return c
+ROTATE = {90: "transpose=1", 180: "hflip,vflip", 270: "transpose=2"}
+_STEREO = "aformat=sample_fmts=fltp:channel_layouts=stereo"
+
+
+def clip_audio_filters(c):
+    """Filter suara satu klip (kecepatan, volume, fade), sepanjang durasi klip."""
+    dur = c.duration
+    af = ["asetpts=PTS-STARTPTS", "aresample=44100", _STEREO] + atempo_chain(c.speed)
+    if abs(c.volume - 1.0) > 1e-3:
+        af.append("volume=%.3f" % c.volume)
+    if c.fade and dur > 2 * FADE + 0.2:
+        af += ["afade=t=in:st=0:d=%.2f" % FADE, "afade=t=out:st=%.3f:d=%.2f" % (dur - FADE, FADE)]
+    return af + ["apad", "atrim=end=%.3f" % dur, "asetpts=PTS-STARTPTS"]
+
+
+def silence_input(dur):
+    return ["-f", "lavfi", "-t", "%.3f" % dur, "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+
+
+def add_music(project, inputs, lines, idx, total):
+    """Campur musik latar dengan [acat] menjadi [aout]."""
+    m = project.music
+    if not m:
+        lines.append("[acat]anull[aout]")
+        return
+    inputs += ["-stream_loop", "-1"]
+    if m.offset > 0:
+        inputs += ["-ss", "%.3f" % m.offset]
+    inputs += ["-t", "%.3f" % (total + 0.5), "-i", m.path]
+    mf = ["aresample=44100", _STEREO, "volume=%.3f" % m.volume]
+    if total > 4:
+        mf.append("afade=t=out:st=%.3f:d=2" % (total - 2))
+    lines.append("[%d:a]%s[mus]" % (idx, ",".join(mf)))
+    lines.append("[acat][mus]amix=inputs=2:duration=first:dropout_transition=0,"
+                 "volume=2,alimiter=limit=0.95[aout]")
 
 
 def build_command(project, out_path, ff, script_path, text_pngs=None, threads=2):
@@ -79,27 +112,19 @@ def build_command(project, out_path, ff, script_path, text_pngs=None, threads=2)
         vi = idx
         idx += 1
         vf = ["setpts=(PTS-STARTPTS)/%.4f" % c.speed, "fps=%d" % FPS,
-              scale_chain(W, H, project.fill), effect_filter(c.effect, W, H)]
+              ROTATE.get(c.rotate, ""), scale_chain(W, H, project.fill), effect_filter(c.effect, W, H)]
         if c.fade and dur > 2 * FADE + 0.2:
             vf += ["fade=t=in:st=0:d=%.2f" % FADE, "fade=t=out:st=%.3f:d=%.2f" % (dur - FADE, FADE)]
         vf += ["trim=end=%.3f" % dur, "setpts=PTS-STARTPTS", "format=yuv420p"]
         lines.append("[%d:v]%s[v%d]" % (vi, ",".join(f for f in vf if f), n))
 
-        base_a = ["aresample=44100", "aformat=sample_fmts=fltp:channel_layouts=stereo"]
         if c.kind == "video" and c.has_audio:
-            ai = vi
-            af = ["asetpts=PTS-STARTPTS"] + base_a + atempo_chain(c.speed)
-            if abs(c.volume - 1.0) > 1e-3:
-                af.append("volume=%.3f" % c.volume)
-            if c.fade and dur > 2 * FADE + 0.2:
-                af += ["afade=t=in:st=0:d=%.2f" % FADE, "afade=t=out:st=%.3f:d=%.2f" % (dur - FADE, FADE)]
-            af += ["apad", "atrim=end=%.3f" % dur, "asetpts=PTS-STARTPTS"]
+            ai, af = vi, clip_audio_filters(c)
         else:
-            inputs += ["-f", "lavfi", "-t", "%.3f" % dur,
-                       "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+            inputs += silence_input(dur)
             ai = idx
             idx += 1
-            af = ["asetpts=PTS-STARTPTS", "aformat=sample_fmts=fltp:channel_layouts=stereo"]
+            af = ["asetpts=PTS-STARTPTS", _STEREO]
         lines.append("[%d:a]%s[a%d]" % (ai, ",".join(af), n))
 
     seg = "".join("[v%d][a%d]" % (n, n) for n in range(len(clips)))
@@ -120,23 +145,7 @@ def build_command(project, out_path, ff, script_path, text_pngs=None, threads=2)
         vlast = nxt
     lines.append("[%s]format=yuv420p[vout]" % vlast)
 
-    m = project.music
-    if m:
-        inputs += ["-stream_loop", "-1"]
-        if m.offset > 0:
-            inputs += ["-ss", "%.3f" % m.offset]
-        inputs += ["-t", "%.3f" % (total + 0.5), "-i", m.path]
-        mi = idx
-        idx += 1
-        mf = ["aresample=44100", "aformat=sample_fmts=fltp:channel_layouts=stereo",
-              "volume=%.3f" % m.volume]
-        if total > 4:
-            mf.append("afade=t=out:st=%.3f:d=2" % (total - 2))
-        lines.append("[%d:a]%s[mus]" % (mi, ",".join(mf)))
-        lines.append("[acat][mus]amix=inputs=2:duration=first:dropout_transition=0,"
-                     "volume=2,alimiter=limit=0.95[aout]")
-    else:
-        lines.append("[acat]anull[aout]")
+    add_music(project, inputs, lines, idx, total)
 
     graph = ";\n".join(lines)
     cmd = [ff, "-y", "-hide_banner", "-v", "error", "-nostdin", "-progress", "pipe:1", "-nostats"]

@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 
 from .effects import effect_filter
-from .exporter import scale_chain
+from .exporter import ROTATE, scale_chain
 from .paths import find_tool, popen_kwargs
 from .project import output_size
 
@@ -17,6 +17,8 @@ def _vf(project, clip, w, h, with_speed=False):
     if with_speed:
         parts.append("setpts=(PTS-STARTPTS)/%.4f" % clip.speed)
         parts.append("fps=%d" % PREVIEW_FPS)
+    if clip.rotate in ROTATE:
+        parts.append(ROTATE[clip.rotate])
     parts.append(scale_chain(w, h, project.fill))
     e = effect_filter(clip.effect, w, h)
     if e:

@@ -7,7 +7,7 @@ source.include_exts = py,png,jpg,kv,json,txt
 source.include_patterns = engines/*,assets/*
 source.exclude_dirs = tests,bin,build,dist,.github,packaging,.git,.venv,.buildozer,.pytest_cache
 source.exclude_patterns = LICENSE,*.md
-version = 0.1.0
+version = 0.2.0
 requirements = python3,kivy==2.3.0,pyjnius,android
 orientation = portrait
 fullscreen = 0

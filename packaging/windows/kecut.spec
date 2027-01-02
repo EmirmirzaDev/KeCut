@@ -11,7 +11,7 @@ try:
 except Exception:
     ANGLE = []
 
-deps = get_deps_minimal(video=None, audio=None, camera=None, spelling=None)
+deps = get_deps_minimal(video=None, camera=None, spelling=None)
 EXCL = ['numpy', 'PIL', 'tkinter', 'matplotlib', 'scipy', 'pandas']
 deps['excludes'] = list(deps.get('excludes', [])) + EXCL
 deps["excludes"] = list(deps.get("excludes", [])) + ["numpy", "PIL", "tkinter", "matplotlib", "pytest"]
