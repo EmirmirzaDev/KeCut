@@ -1113,7 +1113,7 @@ class KeCutApp(App):
             subprocess.check_call([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=2", mus])
             home_shot = os.environ.get("KECUT_SELFTEST_SHOT")
             if home_shot:
-                Window.screenshot(name=home_shot.replace(".png", "_beranda.png"))
+                self.manager.export_to_png(home_shot.replace(".png", "_beranda.png"))
             self._enter_editor(Project(ratio="9:16", resolution=240), None)
             self._add_done([M.probe(v)], [])
             self.project.clips[0].effect = "sepia"
