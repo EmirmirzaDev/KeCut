@@ -12,7 +12,7 @@ on:
       version:
         description: "Versi rilis (contoh: 0.1.0)"
         required: true
-        default: "0.1.0"
+        default: "0.2.0"
       publish:
         description: "Publikasikan ke tab Releases"
         type: boolean
@@ -84,6 +84,13 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb libgl1-mesa-dri libmtdev1
       - run: python -m pip install "kivy==${{ env.KIVY_VERSION }}"
       - run: xvfb-run -a python main.py --selftest
+        env:
+          KECUT_SELFTEST_SHOT: ${{ github.workspace }}/shot.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot-ui
+          path: shot*.png
 
   version:
     runs-on: ubuntu-22.04

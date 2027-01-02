@@ -265,3 +265,38 @@ def test_project_missing_files_and_roundtrip(tmp_path):
     p.save(f)
     q = Project.load(f)
     assert (q.ratio, q.fill, q.resolution) == ("4:5", True, 1080)
+
+
+@needs_ffmpeg
+def test_preview_audio_and_rotate(media, tmp_path):
+    import wave
+    from kecut.core.audio import AudioCache
+    p = _project(media)
+    p.clips[0].speed = 2.0
+    p.music = Music(media["music"], 2.0, 0.5, 0.0)
+    cache = AudioCache()
+    with wave.open(cache.segment(p, 1.0)) as w:
+        assert abs(w.getnframes() / float(w.getframerate()) - (p.total_duration() - 1.0)) < 0.2
+        assert any(w.readframes(44100))          # bukan hening
+    cache.clear()
+    for deg in (90, 180, 270):
+        p.clips[0].rotate = deg
+        assert grab_frame(p, 0, 0.5)
+    export(p, str(tmp_path / "r.mp4"))
+
+
+def test_history_and_library(tmp_path):
+    from kecut.core.history import History
+    from kecut.core.library import Library
+    p = _p()
+    h = History(p)
+    p.split_at(4.0)
+    h.push(p)
+    assert len(h.undo().clips) == 1 and h.undo() is None
+    assert len(h.redo().clips) == 2 and h.redo() is None
+    p.save(str(tmp_path / "last_project.json"))
+    lib = Library(str(tmp_path))                 # proyek 0.1.0 ikut terbawa
+    (path, q, _), = lib.list()
+    assert len(q.clips) == 2 and not (tmp_path / "last_project.json").exists()
+    lib.delete(path)
+    assert lib.list() == []

@@ -17,7 +17,8 @@ Repo: https://github.com/EmirmirzaDev/KeCut
 - **Musik latar** (diulang otomatis, atur volume dan titik mulai), **teks** (posisi, warna, ukuran, waktu tampil).
 - **15 efek gratis**: Hitam Putih, Sepia, Vintage, Cerah, Sinematik, Hangat, Dingin, Blur, Tajam, Negatif, Vignette, Cermin, Pixel, Film Jadul.
 - Ekspor MP4 (H.264 + AAC), rasio 9:16 / 16:9 / 1:1 / 4:5, 480p / 720p / 1080p, mode isi-penuh atau dengan bar hitam.
-- Proyek tersimpan otomatis dan dibuka lagi saat aplikasi dijalankan.
+- **Pratinjau bersuara** (suara klip dan musik), urungkan/ulangi, putar 90°, zoom timeline.
+- Beranda berisi daftar proyek; setiap proyek tersimpan otomatis.
 
 ## Unduh & pakai
 Ambil ZIP terbaru di tab **Releases**.
@@ -55,7 +56,7 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 ## Batasan saat ini
-- Pratinjau di aplikasi **tanpa suara** (suara klip dan musik masuk saat ekspor).
+- Saat pertama memutar setelah mengubah klip atau musik, ada jeda singkat untuk menyiapkan suara.
 - Satu track video; belum ada keyframe, stiker, atau transisi antar-klip selain fade.
 - Windows 7 membutuhkan SP1 dan pembaruan UCRT; jika `ffmpeg.exe` bawaan tidak jalan di Win7,
   ubah `FFMPEG_WIN_VERSION` di `release.yml` ke versi lebih lama.

@@ -4,6 +4,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("KIVY_NO_ARGS", "1")
+if "--selftest" in sys.argv:
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")   # runner CI tidak punya kartu suara
 
 
 def _window_defaults():

@@ -40,6 +40,7 @@ class Clip:
     volume: float = 1.0
     effect: str = "none"
     fade: bool = False
+    rotate: int = 0                # 0 | 90 | 180 | 270 derajat
 
     @property
     def duration(self):

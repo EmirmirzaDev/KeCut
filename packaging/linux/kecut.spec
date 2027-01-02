@@ -3,7 +3,7 @@ import os
 from kivy.tools.packaging.pyinstaller_hooks import get_deps_minimal, hookspath, runtime_hooks
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
-deps = get_deps_minimal(video=None, audio=None, camera=None, spelling=None)
+deps = get_deps_minimal(video=None, camera=None, spelling=None)
 # kecilkan ukuran: KeCut tidak memakai numpy/PIL/tkinter
 deps["excludes"] = list(deps.get("excludes", [])) + ["numpy", "PIL", "tkinter", "matplotlib", "scipy", "pygments", "docutils"]
 EXCL = ['numpy', 'PIL', 'tkinter', 'matplotlib', 'scipy', 'pandas']
