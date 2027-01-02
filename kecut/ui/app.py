@@ -1157,6 +1157,12 @@ class KeCutApp(App):
             print("SELFTEST putar OK posisi=%.2f" % moved)
             self.undo()
             self.redo()
+            self.go_home()                    # daftar proyek berisi, lalu buka lagi
+            self.open_project(self.project_path)
+            if self.manager.current != "editor" or len(self.project.clips) != 2:
+                self._selftest_fail("buka proyek")
+                return
+            print("SELFTEST proyek OK")
             out = os.path.join(self._selftest_tmp, "out.mp4")
             self.run_export(out, on_done=self._selftest_step3)
         except Exception as e:
